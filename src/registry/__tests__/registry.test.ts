@@ -106,3 +106,20 @@ describe("validateProvider", () => {
     expect(() => r.validateProvider(undefined, new Set())).not.toThrow();
   });
 });
+
+describe("ProjectRegistry — project name validation", () => {
+  it("rejects empty and digits-only names on add and rename; keeps names that merely contain digits", async () => {
+    const { mkdtempSync } = await import("node:fs");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { ProjectRegistry } = await import("../registry.js");
+    const { ProjectRegistryStore } = await import("../store.js");
+    const { InvalidProjectNameError } = await import("../errors.js");
+    const reg = new ProjectRegistry(new ProjectRegistryStore(mkdtempSync(join(tmpdir(), "cont-reg-name-"))));
+    await expect(reg.add({ name: "0", path: "/w/a" })).rejects.toBeInstanceOf(InvalidProjectNameError);
+    await expect(reg.add({ name: "  ", path: "/w/b" })).rejects.toBeInstanceOf(InvalidProjectNameError);
+    const ok = await reg.add({ name: "CARS-2", path: "/w/c" });
+    await expect(reg.update(ok.id, { name: "7" })).rejects.toBeInstanceOf(InvalidProjectNameError);
+    expect((await reg.list()).map((p) => p.name)).toEqual(["CARS-2"]);
+  });
+});

@@ -526,9 +526,31 @@ export interface McpLaunchFlagSupply {
   readonly flag: string;
 }
 
+/**
+ * Config files a `global-config` CLI reads MCP servers from. Used only for
+ * the secret-free MCP credential preflight (see launcher/mcp-credentials.ts):
+ * servers declaring `bearer_token_env_var` need that env var at startup.
+ */
+export interface McpConfigFiles {
+  /** Global config path (`~` expanded), e.g. `~/.codex/config.toml`. */
+  readonly global: string;
+  /** Env var that relocates the global config dir (its `config.toml` is used), e.g. `CODEX_HOME`. */
+  readonly globalHomeEnvVar?: string;
+  /** Project-relative config path, honored only for projects the CLI trusts, e.g. `.codex/config.toml`. */
+  readonly project: string;
+  /**
+   * Secret-free command that prints `[{ name, auth_status }]` JSON for the
+   * configured MCP servers (Codex: `codex mcp list --json`). Used to detect a
+   * required OAuth MCP server that is not logged in. Absent = not checked.
+   */
+  readonly oauthStatusCommand?: { readonly executable: string; readonly args: readonly string[] };
+}
+
 /** Codex: MCP is read from the CLI's own global config; no launch flag needed. */
 export interface McpLaunchGlobalSupply {
   readonly kind: "global-config";
+  /** When declared, the launcher preflights MCP bearer-token env vars these files require. */
+  readonly configFiles?: McpConfigFiles;
 }
 
 export type McpLaunchSupply = McpLaunchFlagSupply | McpLaunchGlobalSupply;

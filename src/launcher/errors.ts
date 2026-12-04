@@ -132,3 +132,25 @@ export class LocalDependencyUnavailableError extends LaunchError {
     this.sessionMode = sessionMode;
   }
 }
+
+/**
+ * A CLI's own MCP config declares a `required` server whose bearer-token env
+ * var CONTINUUM cannot supply (see launcher/mcp-credentials.ts). Thrown BEFORE
+ * any session is created or mutated, so a failed preflight never disturbs
+ * session/handoff state and a retry after fixing the credential is clean.
+ * The message names servers, env vars, files, and fixes — never a value.
+ */
+export class McpCredentialMissingError extends LaunchError {
+  readonly providerId: string;
+  readonly envVars: readonly string[];
+  constructor(providerId: string, envVars: readonly string[], detail: string) {
+    super(
+      "mcp-credential-missing",
+      `Cannot launch ${providerId}: its MCP configuration requires ${envVars.join(", ")}, which is not available.\n${detail}\n` +
+        `No session was created. Fix the credential, then launch again.`,
+    );
+    this.name = "McpCredentialMissingError";
+    this.providerId = providerId;
+    this.envVars = envVars;
+  }
+}

@@ -17,7 +17,7 @@ import { createPrompt, noopOutput } from "../../auth/prompt.js";
 import type { Prompt, PromptOutput } from "../../auth/prompt.js";
 import { ProjectRegistry, normalizeProjectPath } from "../../registry/registry.js";
 import type { ProjectRecord } from "../../registry/types.js";
-import { ProjectAlreadyExistsError, ProjectNotFoundError } from "../../registry/errors.js";
+import { isInvalidProjectName, ProjectAlreadyExistsError, ProjectNotFoundError } from "../../registry/errors.js";
 import {
   buildProjectLabels,
   compareTimestampsDesc,
@@ -27,7 +27,7 @@ import {
   type RecentSessionSummary,
 } from "../../launcher/session-list.js";
 import type { LaunchPreparation } from "../../launcher/types.js";
-import { LocalDependencyUnavailableError, LocalServiceUnavailableError, NoAuthenticatedAgentError, NoProjectError, ProviderNotAuthenticatedError } from "../../launcher/errors.js";
+import { LocalDependencyUnavailableError, LocalServiceUnavailableError, McpCredentialMissingError, ModelUnavailableError, NoAuthenticatedAgentError, NoProjectError, ProviderNotAuthenticatedError } from "../../launcher/errors.js";
 import { AgentManager, AgentValidationError } from "../../agents/index.js";
 import type { AgentAuthFacts, AgentDescriptor } from "../../agents/index.js";
 import type { ProviderAuthMethod } from "../../config/types.js";
@@ -45,6 +45,12 @@ export interface InteractiveMenuDeps {
   readonly agentManager: AgentManager;
   /** Launch directory — used to offer "register current directory" when adding a project. */
   readonly cwd: string;
+  /**
+   * Workspace-aware launch blocker for a "ready" agent (its wire model was
+   * withdrawn upstream, or its own MCP config requires a credential missing
+   * for this project). Never reads a secret. Absent = no check.
+   */
+  readonly launchBlocker?: (providerId: string, workspacePath: string) => Promise<{ label: string; detail: string } | undefined>;
 }
 
 export type InteractiveDecision =
@@ -154,21 +160,34 @@ async function startNewTaskFlow(deps: InteractiveMenuDeps, prompt: Prompt, out: 
 
   let projectId: string | undefined;
   let mode: "general" | "current-directory" | undefined;
+  let workspacePath = deps.cwd;
   if (workspaceIdx === 0) {
     mode = "general";
   } else if (workspaceIdx === 1) {
     mode = "current-directory";
   } else {
     projectId = projects[workspaceIdx - 2]!.id;
+    workspacePath = projects[workspaceIdx - 2]!.path;
   }
 
   const all = await deps.agentManager.listDescriptors();
+  // A "ready" agent can still be unlaunchable in THIS workspace (e.g. its own
+  // MCP config requires a credential that is missing here) — never label it
+  // "Ready" when the launch would immediately fail.
+  const blockers = await Promise.all(
+    all.map((d) => (d.availability === "ready" && deps.launchBlocker ? deps.launchBlocker(d.providerId, workspacePath).catch(() => undefined) : Promise.resolve(undefined))),
+  );
   // Every installed agent is listed (even fixable-unauthenticated ones), with a
   // clear state — a "needs authentication" provider is never silently hidden.
-  const labels = all.map((d) => `${d.displayName}\n${agentStatusLabel(d)}`);
+  const labels = all.map((d, i) => `${d.displayName}\n${blockers[i]?.label ?? agentStatusLabel(d)}`);
   const agentIdx = await chooseNumber(prompt, out, "Choose agent:", labels, "Back");
   if (agentIdx === undefined) return "back";
   const chosen = all[agentIdx]!;
+  const blocker = blockers[agentIdx];
+  if (blocker) {
+    out(`\n${chosen.displayName} cannot start in this workspace yet:\n${blocker.detail}\n`);
+    return "back";
+  }
 
   // Selecting a fixable-but-not-ready agent routes to its setup/sign-in flow,
   // then returns here. Only a now-ready agent proceeds to a launch.
@@ -271,9 +290,14 @@ async function addProjectFlow(
   }
 
   const defaultName = presetPath ? basename(presetPath) : "";
-  const name = (await prompt.ask("Project name", defaultName)).trim();
-  if (!name) {
-    out("(cancelled: no name)\n");
+  const name = (await prompt.ask("Project name (0 = back)", defaultName)).trim();
+  // "0"/q/back/exit mean Back everywhere else in this menu — never a name.
+  if (!name || ["0", "q", "quit", "back", "exit"].includes(name.toLowerCase())) {
+    out("(cancelled)\n");
+    return;
+  }
+  if (isInvalidProjectName(name)) {
+    out(`Invalid project name "${name}": use at least one non-digit character.\n`);
     return;
   }
 
@@ -668,7 +692,13 @@ export async function runInteractiveCommand(args: readonly string[], io: CliIo):
   const sessions = await listRecentSessions(ctx.sessionManager, 20);
 
   const decision = await runInteractiveMenu(
-    { projects: ctx.projects, sessions, agentManager, cwd: process.cwd() },
+    {
+      projects: ctx.projects,
+      sessions,
+      agentManager,
+      cwd: process.cwd(),
+      launchBlocker: (providerId, workspacePath) => ctx.launcher.launchBlocker(providerId, workspacePath),
+    },
     prompt,
     out,
   );
@@ -737,7 +767,7 @@ export async function runInteractiveCommand(args: readonly string[], io: CliIo):
       out,
     );
   } catch (err) {
-    if (err instanceof NoProjectError || err instanceof ProviderNotAuthenticatedError || err instanceof NoAuthenticatedAgentError || err instanceof LocalDependencyUnavailableError || err instanceof LocalServiceUnavailableError) {
+    if (err instanceof NoProjectError || err instanceof ProviderNotAuthenticatedError || err instanceof NoAuthenticatedAgentError || err instanceof LocalDependencyUnavailableError || err instanceof LocalServiceUnavailableError || err instanceof ModelUnavailableError || err instanceof McpCredentialMissingError) {
       out(`${err.message}\n`);
       return 2;
     }

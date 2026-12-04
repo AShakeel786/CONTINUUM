@@ -102,6 +102,13 @@ interface FallbackDepsOpts {
   readonly registerOrnith?: boolean;
   readonly memoryCore?: LauncherDeps["memoryCore"];
   readonly ensureLocalService?: LauncherDeps["ensureLocalService"];
+  /**
+   * Model-verify preflight. Defaults to a deterministic "model present" stub
+   * so these routing/fallback tests never hit the live OpenRouter/DeepSeek
+   * catalogs (a real upstream catalog change must not flip unrelated tests).
+   * The real preflight is covered with fetch fixtures in model-verify.test.ts.
+   */
+  readonly verifyWireModel?: LauncherDeps["verifyWireModel"];
 }
 
 async function buildFallbackDeps(opts: FallbackDepsOpts = {}) {
@@ -149,6 +156,7 @@ async function buildFallbackDeps(opts: FallbackDepsOpts = {}) {
       : { findExecutable: (e: string) => (e === "claude" ? "/fake/claude" : undefined) }),
     ...(opts.memoryCore ? { memoryCore: opts.memoryCore } : {}),
     ...(opts.ensureLocalService ? { ensureLocalService: opts.ensureLocalService } : {}),
+    verifyWireModel: opts.verifyWireModel ?? (async () => undefined),
   };
   return { deps, registry, sessionManager, dataDir };
 }

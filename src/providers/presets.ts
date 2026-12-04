@@ -249,7 +249,10 @@ export const codexManifest: ProviderManifest = {
     },
     mcp: { supported: true, serverName: "continuum" },
     contextDelivery: { kind: "prompt-only" },
-    mcpLaunch: { kind: "global-config" },
+    // Codex reads MCP servers from its own config; servers declaring
+    // `bearer_token_env_var` (e.g. a project's Supabase MCP) are preflighted
+    // so a missing token is a clear CONTINUUM diagnostic, not a Codex crash.
+    mcpLaunch: { kind: "global-config", configFiles: { global: "~/.codex/config.toml", globalHomeEnvVar: "CODEX_HOME", project: ".codex/config.toml", oauthStatusCommand: { executable: "codex", args: ["mcp", "list", "--json"] } } },
   },
   cli: {
     supported: true,

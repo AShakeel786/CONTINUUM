@@ -45,7 +45,7 @@ export type ManifestContextDelivery =
 
 export type ManifestMcpLaunch =
   | { readonly kind: "mcp-config-flag"; readonly flag: string }
-  | { readonly kind: "global-config" };
+  | { readonly kind: "global-config"; readonly configFiles?: import("./types.js").McpConfigFiles };
 
 export interface ManifestCliLaunchCommon {
   readonly configDirName?: string;

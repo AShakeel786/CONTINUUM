@@ -56,7 +56,8 @@ import { buildToolSurfaceBlock, codingToolsAvailable } from "../mcp/coding-tools
 import { applyReversiblePruning } from "../context/pruning.js";
 import type { ContextBlock } from "../context/types.js";
 import type { Prompt, PromptOutput } from "../auth/prompt.js";
-import { LocalDependencyUnavailableError, LocalServiceUnavailableError, ModelUnavailableError, NoAuthenticatedAgentError, NoProjectError, ProviderNotAuthenticatedError } from "./errors.js";
+import { LocalDependencyUnavailableError, LocalServiceUnavailableError, McpCredentialMissingError, ModelUnavailableError, NoAuthenticatedAgentError, NoProjectError, ProviderNotAuthenticatedError } from "./errors.js";
+import { formatMissingMcpCredentials, inspectMcpCredentials, McpCredentialResolveError, missingCredentialLabel, resolveMcpCredentialEnv, type McpCredentialDeps } from "./mcp-credentials.js";
 import { resolveLocalServiceDescriptor } from "../local-service/descriptor.js";
 import { LocalServiceStartupError } from "../local-service/manager.js";
 import type { LocalServiceDescriptor, LocalServiceOutcome } from "../local-service/types.js";
@@ -150,12 +151,18 @@ export interface LauncherDeps {
   readonly seedConfigDirOnboarding?: (configDir: string) => Promise<void>;
   /** Optional GLM Free-only workspace-trust seeding seam (test override). */
   readonly seedConfigDirProjectTrust?: (configDir: string, projectPath: string) => Promise<void>;
+  /**
+   * MCP credential preflight seams (env/home/Keychain/file reads). Defaults to
+   * the live process env, home dir, macOS Keychain and filesystem.
+   */
+  readonly mcpCredentials?: McpCredentialDeps;
 }
 
 export type SpawnFn = (plan: LaunchPlan) => Promise<{ exitCode: number | null; stderrTail?: string }>;
 
 const DEFAULT_OUTPUT_RESERVE = 8192;
 const REPO_MAP_BUDGET_TOKENS = 1200;
+const CATALOG_CACHE_TTL_MS = 5 * 60_000;
 
 /**
  * Synthetic, never-persisted `ProjectRecord` ids for no-project launches.
@@ -471,8 +478,24 @@ export class Launcher {
     // never the cause of an outage. CLI harness only: an API-harness run
     // resolves its own model at request time.
     if (runtimeKind === "cli") {
-      const verifyNote = await (this.deps.verifyWireModel ?? this.verifyWireModel)(effectiveLaunch, adapter.profile, model);
+      const verifyNote = await (this.deps.verifyWireModel ?? this.verifyWireModel).call(this, effectiveLaunch, adapter.profile, model);
       if (verifyNote) modelNote = modelNote ? `${modelNote} ${verifyNote}` : verifyNote;
+    }
+
+    // MCP credential preflight (declared `mcpLaunch.configFiles`): a CLI that
+    // reads MCP servers from its own config (Codex) aborts at startup when a
+    // `required` server's `bearer_token_env_var` is unset. Locate each such
+    // credential via existing mechanisms (inherited env → the project's own
+    // gitignored .env.tooling.local → a Keychain reference in it) BEFORE any
+    // session is created or mutated; a missing required one is an actionable
+    // error instead of a doomed launch. Resolved values go ONLY into this
+    // child's plan env — never CONTINUUM's own env, disk, or logs.
+    let mcpEnv: Record<string, string> = {};
+    let mcpCredentialNote: string | undefined;
+    if (runtimeKind === "cli") {
+      const r = await this.preflightMcpCredentials(providerId, adapter, project.path);
+      mcpEnv = r.env;
+      mcpCredentialNote = r.note;
     }
 
     // Session identity: resume an existing session, or create a new one.
@@ -705,7 +728,8 @@ export class Launcher {
       model: providerRef.model,
       executable: basePlan.executable,
       args: [...basePlan.args],
-      env: { ...basePlan.env, ...authEnv },
+      // MCP credentials first: provider-owned plan/auth env always wins.
+      env: { ...mcpEnv, ...basePlan.env, ...authEnv },
       clearEnvVars: [...basePlan.clearEnvVars],
       workingDir: project.path,
       // Resolve the bare config-dir *name* to an absolute home path so the CLI
@@ -755,6 +779,7 @@ export class Launcher {
       ...(autoRoute ? { autoRoute } : {}),
       ...(modelNote ? { modelNote } : {}),
       ...(permissionNote ? { permissionNote } : {}),
+      ...(mcpCredentialNote ? { mcpCredentialNote } : {}),
       ...(rollover ? { rollover } : {}),
       ...(resumeNativeSessionId ? { nativeResume: { providerId, nativeSessionId: resumeNativeSessionId } } : {}),
     };
@@ -775,6 +800,46 @@ export class Launcher {
    * degrade to proceed. `bestEffort: true` downgrades a confirmed absence to
    * a visible note instead of an error. Returns a note string when degraded.
    */
+  /** Public model catalogs fetched by the model-verify preflight, per launcher instance (short TTL). */
+  private readonly catalogCache = new Map<string, { at: number; text: string }>();
+
+  /**
+   * Confirmed-absent default wire model → a one-line reason; otherwise
+   * undefined. Transient catalog failures and best-effort descriptors never
+   * count as "unavailable" (same semantics as the launch preflight).
+   */
+  private async modelUnavailableReason(adapter: ProviderAdapter): Promise<string | undefined> {
+    const launch = adapter.resolveCliLaunch(this.routeFor(adapter.profile.id));
+    if (!launch.modelVerify) return undefined;
+    try {
+      await (this.deps.verifyWireModel ?? this.verifyWireModel).call(this, launch, adapter.profile, adapter.resolveModel());
+      return undefined;
+    } catch (err) {
+      return err instanceof ModelUnavailableError ? `model ${err.model} is no longer offered upstream` : undefined;
+    }
+  }
+
+  /**
+   * Workspace-aware launch blocker for the agent chooser: a provider that is
+   * authenticated ("ready") can still be unlaunchable because its wire model
+   * was withdrawn upstream, or because its own MCP config requires a missing
+   * credential in this workspace. Secret-free; advisory (the launch-time
+   * preflights remain authoritative).
+   */
+  async launchBlocker(providerId: string, workspacePath: string): Promise<{ label: string; detail: string } | undefined> {
+    const id = this.deps.providers.canonicalId(providerId) ?? providerId;
+    if (this.deps.providers.has(id)) {
+      const reason = await this.modelUnavailableReason(this.deps.providers.get(id)).catch(() => undefined);
+      if (reason) {
+        return {
+          label: `Unavailable · ${reason}`,
+          detail: `  • ${id}: ${reason}. Choose another agent; \`continuum doctor\` shows the provider's current catalog status.`,
+        };
+      }
+    }
+    return this.mcpCredentialBlocker(id, workspacePath);
+  }
+
   private async verifyWireModel(
     launch: CliLaunchDescriptor,
     profile: ProviderProfile,
@@ -783,12 +848,18 @@ export class Launcher {
     const descriptor = launch.modelVerify;
     if (!descriptor) return undefined;
     let text: string;
-    try {
-      const res = await fetch(descriptor.catalogUrl, { signal: AbortSignal.timeout(10_000) });
-      if (!res.ok) return undefined; // transient upstream error → proceed
-      text = await res.text();
-    } catch {
-      return undefined; // network/timeout → proceed
+    const cached = this.catalogCache.get(descriptor.catalogUrl);
+    if (cached && Date.now() - cached.at < CATALOG_CACHE_TTL_MS) {
+      text = cached.text;
+    } else {
+      try {
+        const res = await fetch(descriptor.catalogUrl, { signal: AbortSignal.timeout(10_000) });
+        if (!res.ok) return undefined; // transient upstream error → proceed
+        text = await res.text();
+        this.catalogCache.set(descriptor.catalogUrl, { at: Date.now(), text });
+      } catch {
+        return undefined; // network/timeout → proceed
+      }
     }
     let ids: readonly string[];
     try {
@@ -944,6 +1015,62 @@ export class Launcher {
     });
   }
 
+  /**
+   * Presence-only MCP credential check for the agent chooser: returns a short
+   * "Needs credential · …" label when launching `providerId` in
+   * `workspacePath` would fail the preflight, else undefined. Never reads a
+   * secret value and never triggers a Keychain access prompt.
+   */
+  async mcpCredentialBlocker(providerId: string, workspacePath: string): Promise<{ label: string; detail: string } | undefined> {
+    let adapter: ProviderAdapter;
+    try {
+      adapter = this.adapterFor(this.deps.providers.canonicalId(providerId) ?? providerId);
+    } catch {
+      return undefined;
+    }
+    const supply = adapter.profile.cliLaunch.mcpLaunch;
+    if (!supply || supply.kind !== "global-config" || !supply.configFiles) return undefined;
+    try {
+      const report = await inspectMcpCredentials(supply.configFiles, workspacePath, this.deps.mcpCredentials);
+      const label = missingCredentialLabel(report);
+      return label ? { label, detail: formatMissingMcpCredentials(adapter.profile.displayName, workspacePath, report.missingRequired) } : undefined;
+    } catch {
+      return undefined; // advisory only — the launch-time preflight is authoritative
+    }
+  }
+
+  private async preflightMcpCredentials(providerId: string, adapter: ProviderAdapter, projectPath: string): Promise<{ env: Record<string, string>; note?: string }> {
+    const supply = adapter.profile.cliLaunch.mcpLaunch;
+    if (!supply || supply.kind !== "global-config" || !supply.configFiles) return { env: {} };
+    const cliName = adapter.profile.displayName;
+    const report = await inspectMcpCredentials(supply.configFiles, projectPath, this.deps.mcpCredentials);
+    if (report.missingRequired.length > 0) {
+      throw new McpCredentialMissingError(
+        providerId,
+        [...new Set(report.missingRequired.map((s) => s.requirement.envVar))],
+        formatMissingMcpCredentials(cliName, projectPath, report.missingRequired),
+      );
+    }
+    let env: Record<string, string>;
+    try {
+      env = await resolveMcpCredentialEnv(report, this.deps.mcpCredentials);
+    } catch (err) {
+      if (err instanceof McpCredentialResolveError) {
+        throw new McpCredentialMissingError(providerId, [err.status.requirement.envVar], formatMissingMcpCredentials(cliName, projectPath, [{ ...err.status, problem: err.message }]));
+      }
+      throw err;
+    }
+    const notes: string[] = [];
+    if (report.missingOptional.length > 0) {
+      notes.push(`Optional MCP server(s) ${report.missingOptional.map((s) => `"${s.requirement.server}" (${s.requirement.envVar})`).join(", ")} have no credential — ${cliName} will start without them.`);
+    }
+    const injected = report.statuses.filter((s) => s.source && s.source.kind !== "environment" && env[s.requirement.envVar] !== undefined);
+    if (injected.length > 0) {
+      notes.push(`MCP credentials supplied to ${cliName}: ${injected.map((s) => `${s.requirement.envVar} (${s.source!.kind === "keychain" ? "Keychain" : ".env.tooling.local"})`).join(", ")}.`);
+    }
+    return { env, ...(notes.length > 0 ? { note: notes.join(" ") } : {}) };
+  }
+
   private async detectProjectOrThrow(cwd?: string): Promise<ProjectRecord> {
     const dir = cwd ?? process.cwd();
     const detected = await this.deps.projects.detect(dir);
@@ -996,7 +1123,9 @@ export class Launcher {
       const metadata = this.deps.authMetadata.get(id);
       if (!metadata) continue;
       const usable = await this.isProviderUsable(adapter, metadata);
-      if (usable.usable) return { providerId: id, index: i };
+      // A member whose wire model is confirmed withdrawn upstream would fail
+      // the launch preflight — skip it so the chain lands on a live member.
+      if (usable.usable && (await this.modelUnavailableReason(adapter)) === undefined) return { providerId: id, index: i };
     }
     return undefined;
   }
@@ -1010,7 +1139,10 @@ export class Launcher {
     const adapter = this.deps.providers.get(providerId);
     const metadata = this.deps.authMetadata.get(providerId);
     if (!metadata) return { usable: false, reason: "no auth metadata registered" };
-    return this.isProviderUsable(adapter, metadata);
+    const usable = await this.isProviderUsable(adapter, metadata);
+    if (!usable.usable) return usable;
+    const unavailable = await this.modelUnavailableReason(adapter);
+    return unavailable ? { usable: false, reason: unavailable } : usable;
   }
 
   /**

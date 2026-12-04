@@ -302,3 +302,41 @@ describe("model-verify preflight (declared `modelVerify` on the launch descripto
     });
   });
 });
+
+describe("model availability drives readiness and automatic routing (deterministic local catalog)", () => {
+  it("a withdrawn wire model is skipped by the automatic chain, reported unusable, and labelled Unavailable — catalog fetched once", async () => {
+    await withCatalogServer(CATALOG, undefined, async (base, hits) => {
+      const { deps, project } = await buildDeps({ wireModel: "stealth/ox-alpha" }, `${base}/models`);
+      await deps.credentialManager.setCredential("deepseek", "api-key", "sk-ds-test");
+      const launcher = new Launcher(deps);
+      // deepseek is paid → the chain may reach it only with explicit paid-fallback permission.
+      const prep = await launcher.prepareLaunch({ projectKey: project.id, taskGoal: "hello" }, { permissionMode: "safe", allowPaidFallback: true });
+      expect(prep.providerRef.providerId).toBe("deepseek");
+      expect(await launcher.providerUsability("glm-5-2-free")).toEqual({ usable: false, reason: "model stealth/ox-alpha is no longer offered upstream" });
+      const blocker = await launcher.launchBlocker("glm-5-2-free", "/work/ox");
+      expect(blocker?.label).toBe("Unavailable · model stealth/ox-alpha is no longer offered upstream");
+      expect(await launcher.launchBlocker("deepseek", "/work/ox")).toBeUndefined();
+      expect(hits()).toBe(1); // per-launcher catalog cache
+    });
+  });
+
+  it("a live wire model keeps the chain, usability and chooser unchanged", async () => {
+    await withCatalogServer(CATALOG, undefined, async (base) => {
+      const { deps, project } = await buildDeps({}, `${base}/models`);
+      const launcher = new Launcher(deps);
+      const prep = await launcher.prepareLaunch({ projectKey: project.id, taskGoal: "hello" }, { permissionMode: "safe" });
+      expect(prep.providerRef.providerId).toBe("glm-5-2-free");
+      expect((await launcher.providerUsability("glm-5-2-free")).usable).toBe(true);
+      expect(await launcher.launchBlocker("glm-5-2-free", "/work/ox")).toBeUndefined();
+    });
+  });
+
+  it("a transient catalog outage never marks a provider unavailable", async () => {
+    await withCatalogServer(CATALOG, 503, async (base) => {
+      const { deps } = await buildDeps({ wireModel: "stealth/ox-alpha" }, `${base}/models`);
+      const launcher = new Launcher(deps);
+      expect((await launcher.providerUsability("glm-5-2-free")).usable).toBe(true);
+      expect(await launcher.launchBlocker("glm-5-2-free", "/work/ox")).toBeUndefined();
+    });
+  });
+});

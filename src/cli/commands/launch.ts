@@ -12,7 +12,7 @@
 import { createPrompt, noopOutput } from "../../auth/prompt.js";
 import { spawnCli } from "../../launcher/spawn.js";
 import { classifyCliFailure } from "../../launcher/cli-failure.js";
-import { LocalDependencyUnavailableError, LocalServiceUnavailableError, ModelUnavailableError, NoAuthenticatedAgentError, NoProjectError, ProviderNotAuthenticatedError } from "../../launcher/errors.js";
+import { LocalDependencyUnavailableError, LocalServiceUnavailableError, McpCredentialMissingError, ModelUnavailableError, NoAuthenticatedAgentError, NoProjectError, ProviderNotAuthenticatedError } from "../../launcher/errors.js";
 import { listRecentSessions } from "../../launcher/session-list.js";
 import { suggestHandoffOnPeakEvent } from "../../pricing/handoff-suggestion.js";
 import type { Launcher } from "../../launcher/launcher.js";
@@ -127,6 +127,7 @@ export function printPermissionState(out: (s: string) => void, prep: LaunchPrepa
   }
   if (prep.permissionNote) out(`ℹ️  ${prep.permissionNote}\n`);
   if (prep.modelNote) out(`ℹ️  ${prep.modelNote}\n`);
+  if (prep.mcpCredentialNote) out(`ℹ️  ${prep.mcpCredentialNote}\n`);
 }
 
 async function recordLaunchDecisions(prep: LaunchPreparation, dataDir: string, pricing: PricingAwarenessService): Promise<void> {
@@ -653,7 +654,7 @@ export async function runLaunchCommand(args: readonly string[], io: CliIo): Prom
     prompt.close();
     return launchPrepared({ launcher, providers, sessionManager, pricing, dataDir, apiFailoverPolicy, interactive: wantsInteractive(args, io) }, prep, out);
   } catch (err) {
-    if (err instanceof NoProjectError || err instanceof ProviderNotAuthenticatedError || err instanceof NoAuthenticatedAgentError || err instanceof LocalDependencyUnavailableError || err instanceof LocalServiceUnavailableError || err instanceof ModelUnavailableError) {
+    if (err instanceof NoProjectError || err instanceof ProviderNotAuthenticatedError || err instanceof NoAuthenticatedAgentError || err instanceof LocalDependencyUnavailableError || err instanceof LocalServiceUnavailableError || err instanceof ModelUnavailableError || err instanceof McpCredentialMissingError) {
       out(`${err.message}\n`);
       return 2;
     }
@@ -715,7 +716,7 @@ export async function runResumeCommand(args: readonly string[], io: CliIo): Prom
     prompt.close();
     return launchPrepared({ launcher, providers, sessionManager, pricing, dataDir, apiFailoverPolicy: apiFailoverPolicyFromArgs(args), interactive: wantsInteractive(args, io) }, prep, out);
   } catch (err) {
-    if (err instanceof NoAuthenticatedAgentError || err instanceof ProviderNotAuthenticatedError || err instanceof LocalDependencyUnavailableError || err instanceof LocalServiceUnavailableError || err instanceof ModelUnavailableError) {
+    if (err instanceof NoAuthenticatedAgentError || err instanceof ProviderNotAuthenticatedError || err instanceof LocalDependencyUnavailableError || err instanceof LocalServiceUnavailableError || err instanceof ModelUnavailableError || err instanceof McpCredentialMissingError) {
       out(`${err.message}\n`);
       return 2;
     }

@@ -7,7 +7,7 @@
 import { randomUUID } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
-import { ProjectAlreadyExistsError, ProjectConflictError, ProjectNotFoundError } from "./errors.js";
+import { ProjectAlreadyExistsError, ProjectConflictError, ProjectNotFoundError, InvalidProjectNameError, isInvalidProjectName } from "./errors.js";
 import { ProjectRegistryStore } from "./store.js";
 import { PROJECT_SCHEMA_VERSION, type ProjectRecord, type ProjectRegistryFile } from "./types.js";
 
@@ -104,6 +104,7 @@ export class ProjectRegistry {
   }
 
   async add(input: AddProjectInput): Promise<ProjectRecord> {
+    if (isInvalidProjectName(input.name)) throw new InvalidProjectNameError(input.name);
     const reg = await this.store.load();
     const normalizedPath = normalizeProjectPath(input.path);
 
@@ -143,6 +144,7 @@ export class ProjectRegistry {
 
     const normalizedPath = input.path ? normalizeProjectPath(input.path) : existing.path;
     const newName = input.name ?? existing.name;
+    if (input.name !== undefined && isInvalidProjectName(input.name)) throw new InvalidProjectNameError(input.name);
 
     // Conflict checks against *other* projects.
     const others = reg.projects.filter((p) => p.id !== existing.id);

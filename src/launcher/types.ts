@@ -116,6 +116,12 @@ export interface LaunchPreparation {
    * approval mode. Absent = mode was honored (or never requested).
    */
   readonly permissionNote?: string;
+  /**
+   * Secret-free MCP credential preflight messaging: which declared MCP
+   * credentials were supplied (names + source kind only) and which optional
+   * servers will start without one. Absent = nothing to report.
+   */
+  readonly mcpCredentialNote?: string;
   readonly rollover?: { readonly fromNativeSessionId: string; readonly toNativeSessionId: string; readonly handoffFile: string; readonly reason: string; readonly estimatedCostAvoidedUsd: number };
   /**
    * Stable project-memory scope key for this launch — the project registry

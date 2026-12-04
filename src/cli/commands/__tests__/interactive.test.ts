@@ -95,6 +95,57 @@ function deps(registry: ProjectRegistry, agentManager: AgentManager, sessions: R
   return { projects: registry, sessions, agentManager, cwd };
 }
 
+describe("runInteractiveMenu — workspace credential blocker", () => {
+  it("a ready agent whose MCP credential is missing for the chosen project is never shown as Ready and cannot launch", async () => {
+    const alphaPath = tmp();
+    const registry = await makeRegistry([{ name: "Alpha", path: alphaPath }]);
+    const calls: string[] = [];
+    const cap = capture();
+    const decision = await runInteractiveMenu(
+      {
+        ...deps(registry, makeAgentManager(tmp()), [], tmp()),
+        launchBlocker: async (providerId, workspacePath) => {
+          calls.push(`${providerId}@${workspacePath === alphaPath ? "alpha" : "other"}`);
+          return workspacePath === alphaPath && providerId === "claude"
+            ? { label: "Needs credential · SUPABASE_ACCESS_TOKEN (MCP: supabase)", detail: "  • fix it" }
+            : undefined;
+        },
+      },
+      // Start new task → Alpha → Claude (blocked → back to main menu) → Start new task → General → Claude → goal.
+      createScriptedPrompt({ answers: ["1", "3", "1", "1", "1", "1", "go"] }),
+      cap.out,
+    );
+    const text = cap.text();
+    expect(text).toMatch(/1\. Claude\n\s+Needs credential · SUPABASE_ACCESS_TOKEN/);
+    expect(text).toContain("cannot start in this workspace yet");
+    expect(text).toContain("• fix it");
+    expect(calls).toContain("claude@alpha");
+    expect(calls).toContain("claude@other");
+    // The unblocked General workspace launches normally.
+    expect(decision).toEqual({ kind: "new", mode: "general", providerId: "claude", taskGoal: "go" });
+  });
+});
+
+describe("runInteractiveMenu — add project name guard (stray \"0\" workspace)", () => {
+  it("typing 0 at the project-name prompt cancels instead of registering a project named \"0\"", async () => {
+    const registry = await makeRegistry();
+    const cap = capture();
+    // Manage projects → Add project → name "0" → (cancelled) → Back → Exit.
+    const decision = await runInteractiveMenu(deps(registry, makeAgentManager(tmp()), [], tmp()), createScriptedPrompt({ answers: ["3", "1", "0", "0", "0"] }), cap.out);
+    expect(decision).toEqual({ kind: "exit" });
+    expect(await registry.list()).toEqual([]);
+    expect(cap.text()).toContain("(cancelled)");
+  });
+
+  it("a digits-only name is rejected with guidance", async () => {
+    const registry = await makeRegistry();
+    const cap = capture();
+    await runInteractiveMenu(deps(registry, makeAgentManager(tmp()), [], tmp()), createScriptedPrompt({ answers: ["3", "1", "42", "0", "0"] }), cap.out);
+    expect(await registry.list()).toEqual([]);
+    expect(cap.text()).toContain('Invalid project name "42"');
+  });
+});
+
 describe("runInteractiveMenu — main menu", () => {
   it("prints the header exactly once and routes Start new task", async () => {
     const registry = await makeRegistry([{ name: "Alpha", path: tmp() }]);
