@@ -78,12 +78,15 @@ export interface ApiAuthUnsupported {
 export type ApiAuthDescriptor = ApiAuthCapability | ApiAuthUnsupported;
 
 /**
- * Environment isolation for a CLI's install/auth *checks*. Some native CLIs
+ * Environment isolation for ALL of a CLI's auth operations (install/status
+ * checks AND login/logout — see `buildCliAuthEnv`). Some native CLIs
  * (Claude Code) read their auth state from a config dir that the ambient
  * process env can point elsewhere (e.g. a proxy session sets
  * `CLAUDE_CONFIG_DIR`/`ANTHROPIC_*`/`CLAUDE_CODE_SIMPLE`). Without isolation,
  * a status command run against that ambient env reports the *proxy* state, so
- * a genuinely authenticated native CLI is misreported as "not authenticated".
+ * a genuinely authenticated native CLI is misreported as "not authenticated";
+ * and a login run outside this isolation writes a credential the check never
+ * reads (docs/CLAUDE_AUTH_LOOP_AUDIT.md).
  */
 export interface CliAuthCheckEnv {
   /** Bare config-dir name (e.g. `.claude-anthropic`) to resolve and set as `CLAUDE_CONFIG_DIR` for the check. */

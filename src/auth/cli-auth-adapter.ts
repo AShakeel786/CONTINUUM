@@ -36,7 +36,7 @@ export function createCliAuthAdapter(
       try {
         await execFileAsync(capability.executable, [...capability.versionArgs], {
           timeout: DETECT_TIMEOUT_MS,
-          env: buildCheckEnv(capability),
+          env: buildCliAuthEnv(capability),
         });
         return "installed";
       } catch {
@@ -49,7 +49,7 @@ export function createCliAuthAdapter(
       try {
         const { stdout, stderr } = await execFileAsync(capability.executable, [...capability.statusArgs], {
           timeout: STATUS_TIMEOUT_MS,
-          env: buildCheckEnv(capability),
+          env: buildCliAuthEnv(capability),
         });
         if (options.parseStatus) return options.parseStatus(stdout, stderr, 0);
         return "authenticated"; // generic fallback: exit 0 with no parser configured
@@ -69,26 +69,32 @@ export function createCliAuthAdapter(
     },
 
     async login(): Promise<CliLoginResult> {
-      return runInteractive(capability.executable, [...capability.loginArgs]);
+      return runInteractive(capability.executable, [...capability.loginArgs], buildCliAuthEnv(capability));
     },
 
     async logout(): Promise<CliLoginResult | undefined> {
       if (!capability.logoutArgs) return undefined;
-      return runInteractive(capability.executable, [...capability.logoutArgs]);
+      return runInteractive(capability.executable, [...capability.logoutArgs], buildCliAuthEnv(capability));
     },
   };
 }
 
 /**
- * Builds the env for an install/auth *check*. When a provider declares
- * `authEnv`, the check runs against the provider's own config dir with the
- * ambient proxy/session vars cleared, so a `claude auth status` check can't
- * be hijacked by `CLAUDE_CONFIG_DIR`/`ANTHROPIC_*`/`CLAUDE_CODE_SIMPLE` set by
- * an unrelated (e.g. proxy) session. Returns `undefined` when the provider
- * declares no isolation, which makes `execFile` inherit `process.env` exactly
- * as before — the unchanged path for Codex/DeepSeek/user providers.
+ * The single env builder for EVERY CLI auth operation — install detection,
+ * status, login and logout. When a provider declares `authEnv`, the child runs
+ * against the provider's own config dir with ambient proxy/session vars
+ * cleared, so `claude auth status` can't be hijacked by a
+ * `CLAUDE_CONFIG_DIR`/`ANTHROPIC_*`/`CLAUDE_CODE_SIMPLE` set by an unrelated
+ * (e.g. DeepSeek/proxy) session.
+ *
+ * Login/logout MUST use this same env: Claude Code keys its macOS Keychain
+ * item by `CLAUDE_CONFIG_DIR`, so a login run against the ambient env writes a
+ * credential the isolated status check never reads (the sign-in loop in
+ * docs/CLAUDE_AUTH_LOOP_AUDIT.md). Returns `undefined` when the provider
+ * declares no isolation, which makes the child inherit `process.env` exactly
+ * as before — the unchanged path for Codex/Antigravity/user providers.
  */
-function buildCheckEnv(capability: CliAuthCapability): NodeJS.ProcessEnv | undefined {
+export function buildCliAuthEnv(capability: CliAuthCapability): NodeJS.ProcessEnv | undefined {
   const authEnv = capability.authEnv;
   if (!authEnv) return undefined;
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -97,10 +103,19 @@ function buildCheckEnv(capability: CliAuthCapability): NodeJS.ProcessEnv | undef
   return env;
 }
 
+/**
+ * The resolved config dir a provider's CLI auth operations run against, for
+ * diagnostics only (a path, never a credential). `undefined` when the provider
+ * inherits the ambient env.
+ */
+export function cliAuthConfigDir(capability: CliAuthCapability): string | undefined {
+  return resolveConfigDir(capability.authEnv?.configDirName);
+}
+
 /** Inherits stdio so the CLI's own real interactive/OAuth/browser flow runs untouched — CONTINUUM never sees the token exchange. */
-function runInteractive(executable: string, args: string[]): Promise<CliLoginResult> {
+function runInteractive(executable: string, args: string[], env: NodeJS.ProcessEnv | undefined): Promise<CliLoginResult> {
   return new Promise((resolve, reject) => {
-    const child = spawn(executable, args, { stdio: "inherit" });
+    const child = spawn(executable, args, env ? { stdio: "inherit", env } : { stdio: "inherit" });
     child.on("error", reject);
     child.on("close", (exitCode) => resolve({ completed: exitCode === 0, exitCode }));
   });

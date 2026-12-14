@@ -286,7 +286,13 @@ export class AgentManager {
       cliAuthManager: this.cliAuthManager,
     });
     const validation = result.method === "api" ? await verifier.verifyApi(metadata) : await verifier.verifyCli(metadata);
-    if (validation.outcome !== "ok") throw new AgentValidationError(metadata.providerId, validation.detail);
+    if (validation.outcome !== "ok") {
+      // The official CLI login exited successfully but its status still says
+      // otherwise: say so explicitly (with the checked config dir from the
+      // verifier) rather than looping back to "not authenticated".
+      const detail = result.method === "cli" ? `sign-in completed, but ${validation.detail}` : validation.detail;
+      throw new AgentValidationError(metadata.providerId, detail);
+    }
 
     // The optional proxy user key is only collected when the provider is
     // explicitly routed through the proxy — never as a side effect of a normal

@@ -24,6 +24,7 @@
 import type { CredentialManager } from "./credential-manager.js";
 import type { CliAuthManager } from "./cli-auth-manager.js";
 import type { ProviderAuthMetadata } from "./types.js";
+import { cliAuthConfigDir } from "./cli-auth-adapter.js";
 
 export type VerifyOutcome = "ok" | "missing" | "invalid" | "not-supported" | "not-installed";
 
@@ -86,6 +87,10 @@ export class AuthVerifier {
       return { providerId: metadata.providerId, outcome: "not-supported", detail: "no CLI auth is declared for this provider" };
     }
     const { cliAuthManager } = this.options;
+    // Name the config dir actually checked (a path, never a credential), so a
+    // login/status scope mismatch is diagnosable instead of a silent loop.
+    const configDir = cliAuthConfigDir(metadata.cli);
+    const scope = configDir ? ` (checked config dir ${configDir})` : "";
     try {
       const installed = await cliAuthManager.checkInstalled(metadata.providerId);
       if (installed === "not-installed") {
@@ -96,9 +101,9 @@ export class AuthVerifier {
         return { providerId: metadata.providerId, outcome: "ok", detail: `${metadata.cli.executable} reports authenticated` };
       }
       if (status === "not-authenticated") {
-        return { providerId: metadata.providerId, outcome: "missing", detail: `${metadata.cli.executable} is installed but not authenticated` };
+        return { providerId: metadata.providerId, outcome: "missing", detail: `${metadata.cli.executable} is installed but not authenticated${scope}` };
       }
-      return { providerId: metadata.providerId, outcome: "invalid", detail: `${metadata.cli.executable} auth status could not be determined` };
+      return { providerId: metadata.providerId, outcome: "invalid", detail: `${metadata.cli.executable} auth status could not be determined${scope}` };
     } catch {
       return { providerId: metadata.providerId, outcome: "invalid", detail: "could not check CLI auth status" };
     }
